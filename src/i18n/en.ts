@@ -161,8 +161,9 @@ export const en = {
     allReleases: "All release assets",
     detected: "Detected device",
     detecting: "Checking your operating system and CPU…",
-    architectureUnknown: "Choose your CPU architecture.",
+    architectureUnknown: "CPU architecture unavailable",
     choosePackage: "Choose a package",
+    downloadFor: "Download {architecture}",
     optionsTitle: "Download options",
     optionsBody:
       "Switch the platform, architecture, or package format when you are downloading for another computer or prefer a portable/archive package.",

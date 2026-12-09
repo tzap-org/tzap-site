@@ -10,6 +10,7 @@ interface Props {
     detecting: string;
     architectureUnknown: string;
     choosePackage: string;
+    downloadFor: string;
     optionsTitle: string;
     optionsBody: string;
     osLabel: string;
@@ -128,6 +129,7 @@ const downloadConfig = [
     <p class="device-detection" data-device-detection aria-live="polite">{copy.detecting}</p>
     <div class="button-row">
       <a class="button" href={releasesUrl} data-latest-download>{copy.latestButton}</a>
+      <div class="platform-downloads" data-platform-downloads></div>
       <a class="button secondary" href={releasesUrl} data-release-page>{copy.allReleases}</a>
     </div>
     <p class="download-status" data-download-status aria-live="polite">{copy.loading}</p>
@@ -158,8 +160,13 @@ const downloadConfig = [
 </section>
 
 <style>
-  [data-selected-download][hidden] {
+  [data-selected-download][hidden],
+  [data-latest-download][hidden] {
     display: none;
+  }
+
+  .platform-downloads {
+    display: contents;
   }
 </style>
 
@@ -174,12 +181,14 @@ const downloadConfig = [
     const architectureSelect = root.querySelector("[data-architecture-select]");
     const packageSelect = root.querySelector("[data-package-select]");
     const latestDownload = root.querySelector("[data-latest-download]");
+    const platformDownloads = root.querySelector("[data-platform-downloads]");
     const selectedDownload = root.querySelector("[data-selected-download]");
     const detection = root.querySelector("[data-device-detection]");
     const status = root.querySelector("[data-download-status]");
     const selectionStatus = root.querySelector("[data-selection-status]");
     const form = root.querySelector("[data-download-form]");
     let assets = [];
+    let detectedOs = null;
     let recommendedPackage = null;
     let hasManualSelection = false;
 
@@ -193,15 +202,19 @@ const downloadConfig = [
       return null;
     }
 
-    function findArchitecture({ architecture, bitness }) {
-      if (bitness === "64" && architecture === "arm") return "arm64";
-      if (bitness === "64" && architecture === "x86") return "x64";
+    function findArchitecture(os, hints) {
+      const architecture = hints.architecture?.toLowerCase();
+      if (hints.bitness === "32") return null;
+      if (architecture === "arm64" || architecture === "aarch64") return "arm64";
+      if (architecture === "x64" || architecture === "x86_64") return "x64";
 
-      // Legacy browser strings can contain Intel or x64 on ARM systems.
-      if (!architecture && bitness !== "32" && /\b(?:arm64|aarch64)\b/i.test(`${nav.platform} ${nav.userAgent}`)) {
-        return "arm64";
-      }
-      return null;
+      const known64Bit = hints.bitness === "64" || os === "macos";
+      if (known64Bit && architecture === "arm") return "arm64";
+      if (known64Bit && architecture === "x86") return "x64";
+
+      // Legacy x64 and Intel values can also appear on ARM systems.
+      const reportedCpu = `${nav.oscpu ?? ""} ${nav.platform} ${nav.userAgent}`;
+      return /\b(?:arm64|aarch64)\b/i.test(reportedCpu) ? "arm64" : null;
     }
 
     function selectedArchitecture() {
@@ -258,6 +271,24 @@ const downloadConfig = [
     }
 
     function updateLatestLink() {
+      const installerLinks = [];
+      if (detectedOs && !recommendedPackage) {
+        for (const architecture of detectedOs.architectures) {
+          const installer = architecture.packages[0];
+          const asset = assetFor(installer);
+          if (!asset) continue;
+
+          const link = document.createElement("a");
+          link.className = "button";
+          link.href = asset.browser_download_url;
+          const label = detectedOs.os === "linux" ? `${architecture.label} (.deb)` : architecture.label;
+          link.textContent = copy.downloadFor.replace("{architecture}", label);
+          installerLinks.push(link);
+        }
+      }
+      platformDownloads.replaceChildren(...installerLinks);
+      latestDownload.hidden = installerLinks.length > 0;
+
       if (!recommendedPackage) {
         latestDownload.textContent = copy.choosePackage;
         latestDownload.href = "#desktop-download-options";
@@ -280,20 +311,20 @@ const downloadConfig = [
       }
 
       const osId = findOs(platform.toLowerCase());
-      const os = config.find((item) => item.os === osId);
-      if (os) {
-        const architectureId = findArchitecture(hints);
-        const architecture = os.architectures.find((item) => item.id === architectureId);
+      detectedOs = config.find((item) => item.os === osId);
+      if (detectedOs) {
+        const architectureId = findArchitecture(detectedOs.os, hints);
+        const architecture = detectedOs.architectures.find((item) => item.id === architectureId);
         recommendedPackage = architecture?.packages[0] ?? null;
         if (!hasManualSelection) {
-          osSelect.value = os.os;
+          osSelect.value = detectedOs.os;
           updateArchitectures(architecture?.id);
         }
         detection.textContent = architecture
-          ? `${copy.detected}: ${os.osLabel} · ${architecture.label}`
-          : `${os.osLabel} · ${copy.architectureUnknown}`;
+          ? `${copy.detected}: ${detectedOs.osLabel} · ${architecture.label}`
+          : `${detectedOs.osLabel} · ${copy.architectureUnknown}`;
       } else {
-        detection.textContent = copy.architectureUnknown;
+        detection.textContent = "";
       }
       updateLatestLink();
     }

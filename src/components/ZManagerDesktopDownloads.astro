@@ -202,6 +202,24 @@ const downloadConfig = [
       return null;
     }
 
+    function hasAppleSiliconGraphics() {
+      // iPadOS can identify itself as a Mac in desktop browsing mode.
+      if (nav.maxTouchPoints > 1) return false;
+
+      try {
+        const gl = document.createElement("canvas").getContext("webgl");
+        if (!gl) return false;
+
+        // Safari can expose PVRTC support even when it masks the GPU model.
+        if (gl.getExtension("WEBGL_compressed_texture_pvrtc")) return true;
+
+        const rendererInfo = gl.getExtension("WEBGL_debug_renderer_info");
+        return Boolean(rendererInfo && /\bApple M\d+\b/i.test(gl.getParameter(rendererInfo.UNMASKED_RENDERER_WEBGL)));
+      } catch {
+        return false;
+      }
+    }
+
     function findArchitecture(os, hints) {
       const architecture = hints.architecture?.toLowerCase();
       if (hints.bitness === "32") return null;
@@ -214,7 +232,8 @@ const downloadConfig = [
 
       // Legacy x64 and Intel values can also appear on ARM systems.
       const reportedCpu = `${nav.oscpu ?? ""} ${nav.platform} ${nav.userAgent}`;
-      return /\b(?:arm64|aarch64)\b/i.test(reportedCpu) ? "arm64" : null;
+      if (/\b(?:arm64|aarch64)\b/i.test(reportedCpu)) return "arm64";
+      return os === "macos" && hasAppleSiliconGraphics() ? "arm64" : null;
     }
 
     function selectedArchitecture() {

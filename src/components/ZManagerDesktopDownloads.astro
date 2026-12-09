@@ -8,10 +8,13 @@ interface Props {
     allReleases: string;
     detected: string;
     detecting: string;
+    architectureUnknown: string;
+    choosePackage: string;
     optionsTitle: string;
     optionsBody: string;
     osLabel: string;
     architectureLabel: string;
+    chooseArchitecture: string;
     packageLabel: string;
     downloadSelected: string;
     loading: string;
@@ -130,7 +133,7 @@ const downloadConfig = [
     <p class="download-status" data-download-status aria-live="polite">{copy.loading}</p>
   </div>
 
-  <div class="download-options">
+  <div class="download-options" id="desktop-download-options" tabindex="-1">
     <h3>{copy.optionsTitle}</h3>
     <p>{copy.optionsBody}</p>
     <form class="download-form" data-download-form>
@@ -146,13 +149,19 @@ const downloadConfig = [
       </label>
       <label>
         <span>{copy.packageLabel}</span>
-        <select data-package-select></select>
+        <select data-package-select disabled></select>
       </label>
-      <a class="button secondary" href={releasesUrl} data-selected-download>{copy.downloadSelected}</a>
+      <a class="button secondary" href={releasesUrl} data-selected-download hidden>{copy.downloadSelected}</a>
     </form>
     <p class="download-status" data-selection-status aria-live="polite"></p>
   </div>
 </section>
+
+<style>
+  [data-selected-download][hidden] {
+    display: none;
+  }
+</style>
 
 <script define:vars={{ copy }}>
   const root = document.querySelector("[data-zmanager-downloads]");
@@ -169,8 +178,10 @@ const downloadConfig = [
     const detection = root.querySelector("[data-device-detection]");
     const status = root.querySelector("[data-download-status]");
     const selectionStatus = root.querySelector("[data-selection-status]");
+    const form = root.querySelector("[data-download-form]");
     let assets = [];
-    let deviceSupported = false;
+    let recommendedPackage = null;
+    let hasManualSelection = false;
 
     const nav = navigator;
     const userAgentData = nav.userAgentData;
@@ -182,37 +193,42 @@ const downloadConfig = [
       return null;
     }
 
-    function findArchitecture(hints) {
-      const value = [hints.architecture, hints.platform, nav.platform, nav.userAgent]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
-      return /arm|aarch64/.test(value) ? "arm64" : "x64";
+    function findArchitecture({ architecture, bitness }) {
+      if (bitness === "64" && architecture === "arm") return "arm64";
+      if (bitness === "64" && architecture === "x86") return "x64";
+
+      // Legacy browser strings can contain Intel or x64 on ARM systems.
+      if (!architecture && bitness !== "32" && /\b(?:arm64|aarch64)\b/i.test(`${nav.platform} ${nav.userAgent}`)) {
+        return "arm64";
+      }
+      return null;
     }
 
     function selectedArchitecture() {
-      const os = config.find((item) => item.os === osSelect.value) || config[0];
-      return os.architectures.find((item) => item.id === architectureSelect.value) || os.architectures[0];
+      const os = config.find((item) => item.os === osSelect.value);
+      return os?.architectures.find((item) => item.id === architectureSelect.value);
     }
 
     function selectedPackage() {
-      const architecture = selectedArchitecture();
-      return architecture.packages.find((item) => item.id === packageSelect.value) || architecture.packages[0];
+      return selectedArchitecture()?.packages.find((item) => item.id === packageSelect.value);
     }
 
     function updatePackages() {
-      const architecture = selectedArchitecture();
-      packageSelect.innerHTML = architecture.packages
-        .map((item) => `<option value="${item.id}">${item.label}</option>`)
-        .join("");
+      const packages = selectedArchitecture()?.packages ?? [];
+      packageSelect.replaceChildren(...packages.map((item) => new Option(item.label, item.id)));
+      packageSelect.disabled = !packages.length;
       updateSelectedLink();
     }
 
-    function updateArchitectures() {
+    function updateArchitectures(architecture = "") {
       const os = config.find((item) => item.os === osSelect.value) || config[0];
-      architectureSelect.innerHTML = os.architectures
-        .map((item) => `<option value="${item.id}">${item.label}</option>`)
-        .join("");
+      const placeholder = new Option(copy.chooseArchitecture, "");
+      placeholder.disabled = true;
+      architectureSelect.replaceChildren(
+        placeholder,
+        ...os.architectures.map((item) => new Option(item.label, item.id)),
+      );
+      architectureSelect.value = architecture;
       updatePackages();
     }
 
@@ -223,49 +239,63 @@ const downloadConfig = [
     }
 
     function updateSelectedLink() {
+      const packageOption = selectedPackage();
+      selectedDownload.hidden = !packageOption;
+      if (!packageOption) {
+        selectedDownload.href = releasesUrl;
+        selectionStatus.textContent = "";
+        return;
+      }
       if (!assets.length) {
         selectedDownload.href = releasesUrl;
         selectionStatus.textContent = copy.loading;
         return;
       }
-      const asset = assetFor(selectedPackage());
+      const asset = assetFor(packageOption);
       const href = asset ? asset.browser_download_url : releasesUrl;
       selectedDownload.href = href;
       selectionStatus.textContent = asset ? asset.name : copy.noAsset;
     }
 
     function updateLatestLink() {
-      const asset = deviceSupported ? assetFor(selectedPackage()) : null;
-      latestDownload.href = asset ? asset.browser_download_url : releasesUrl;
+      if (!recommendedPackage) {
+        latestDownload.textContent = copy.choosePackage;
+        latestDownload.href = "#desktop-download-options";
+        return;
+      }
+      latestDownload.textContent = copy.latestButton;
+      latestDownload.href = assetFor(recommendedPackage)?.browser_download_url || releasesUrl;
     }
 
     async function detectDevice() {
-      const hints = {
-        platform: userAgentData?.platform || nav.platform || nav.userAgent,
-        architecture: "",
-      };
+      const platform = userAgentData?.platform || nav.platform || nav.userAgent;
+      let hints = {};
 
       if (userAgentData?.getHighEntropyValues) {
         try {
-          Object.assign(hints, await userAgentData.getHighEntropyValues(["architecture", "platform"]));
+          hints = await userAgentData.getHighEntropyValues(["architecture", "bitness"]);
         } catch {
-          // Fall back to the lower-entropy browser hints below.
+          // Continue with the legacy browser strings.
         }
       }
 
-      const os = findOs(hints.platform.toLowerCase());
-      const architecture = findArchitecture(hints);
+      const osId = findOs(platform.toLowerCase());
+      const os = config.find((item) => item.os === osId);
       if (os) {
-        deviceSupported = true;
-        osSelect.value = os;
-        updateArchitectures();
-        architectureSelect.value = architecture;
-        updatePackages();
-        detection.textContent = `${copy.detected}: ${config.find((item) => item.os === os).osLabel} · ${architecture}`;
-        updateLatestLink();
+        const architectureId = findArchitecture(hints);
+        const architecture = os.architectures.find((item) => item.id === architectureId);
+        recommendedPackage = architecture?.packages[0] ?? null;
+        if (!hasManualSelection) {
+          osSelect.value = os.os;
+          updateArchitectures(architecture?.id);
+        }
+        detection.textContent = architecture
+          ? `${copy.detected}: ${os.osLabel} · ${architecture.label}`
+          : `${os.osLabel} · ${copy.architectureUnknown}`;
       } else {
-        detection.textContent = `${copy.detected}: ${hints.platform || "Unknown platform"}`;
+        detection.textContent = copy.architectureUnknown;
       }
+      updateLatestLink();
     }
 
     async function loadRelease() {
@@ -282,7 +312,8 @@ const downloadConfig = [
       }
     }
 
-    osSelect.addEventListener("change", updateArchitectures);
+    form.addEventListener("change", () => { hasManualSelection = true; });
+    osSelect.addEventListener("change", () => updateArchitectures());
     architectureSelect.addEventListener("change", updatePackages);
     packageSelect.addEventListener("change", updateSelectedLink);
     updateArchitectures();
